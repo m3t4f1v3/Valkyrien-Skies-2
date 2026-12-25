@@ -613,9 +613,15 @@ object EntityShipCollisionUtils {
         excludedShip: ShipId? = null
     ): List<VsiConvexPolygonc> = shipPolygons(entity, movement, entityBoundingBox, world, excludedShip, null)
 
+    /** Whether [getShipPolygonsCollidingWithEntity] would find any. Stops at the first, as a tiny ship can have thousands. */
+    fun collidesWithShips(entity: Entity?, entityBoundingBox: AABB, world: Level): Boolean =
+        shipPolygons(entity, Vec3.ZERO, entityBoundingBox, world, null, null, null, true).isNotEmpty()
+
+    /** [oneIsEnough]: only whether there are any matters, not which. */
     private fun shipPolygons(
         entity: Entity?, movement: Vec3, entityBoundingBox: AABB, world: Level,
-        excludedShip: ShipId?, excludedPiece: ShipPhysicalPiece?, shipsToTest: Iterable<LoadedShip>? = null
+        excludedShip: ShipId?, excludedPiece: ShipPhysicalPiece?, shipsToTest: Iterable<LoadedShip>? = null,
+        oneIsEnough: Boolean = false
     ): List<VsiConvexPolygonc> {
         if (world.shipObjectWorld.loadedShips.isEmpty()) {
             return emptyList()
@@ -637,6 +643,7 @@ object EntityShipCollisionUtils {
                     }) {
                         collidingPolygons.add(collider.createPolygonFromPointsAndNormals(it.vertices, it.axes, null, shipObject.id))
                     }
+                    if (oneIsEnough && collidingPolygons.isNotEmpty()) return collidingPolygons
                 }
                 continue
             }
@@ -651,10 +658,12 @@ object EntityShipCollisionUtils {
             val columns = ShipCollisionColumns()
             for (shape in world.getBlockCollisions(entity, localBounds)) {
                 shape.forAllBoxes(columns)
+                if (oneIsEnough && columns.boxes.isNotEmpty()) break
             }
             for (box in columns.boxes) {
                 collidingPolygons.add(collider.createPolygonFromAABB(box, shipTransform.shipToWorld, shipObject.id))
             }
+            if (oneIsEnough && collidingPolygons.isNotEmpty()) return collidingPolygons
         }
         return collidingPolygons
     }

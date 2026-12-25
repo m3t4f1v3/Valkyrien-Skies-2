@@ -8,7 +8,6 @@ import net.minecraft.world.level.PathNavigationRegion;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.phys.AABB;
-import net.minecraft.world.phys.Vec3;
 import net.minecraft.util.Mth;
 import org.joml.Vector3d;
 import org.joml.primitives.AABBd;
@@ -198,9 +197,7 @@ public final class ShipPathfindingUtils {
     }
 
     public static boolean hasShipCollision(final Level level, final Entity entity, final AABB aabb) {
-        return !EntityShipCollisionUtils.INSTANCE
-            .getShipPolygonsCollidingWithEntity(entity, Vec3.ZERO, aabb, level)
-            .isEmpty();
+        return EntityShipCollisionUtils.INSTANCE.collidesWithShips(entity, aabb, level);
     }
 
     private static AABB getShipSupportCheckAabb(final AABB aabb) {

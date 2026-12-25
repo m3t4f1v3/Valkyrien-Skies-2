@@ -22,6 +22,7 @@ import org.jetbrains.annotations.NotNull;
 import org.joml.Vector3d;
 import org.joml.Vector3dc;
 import org.joml.primitives.AABBd;
+import org.joml.primitives.AABBic;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -97,6 +98,16 @@ public abstract class MixinEntity implements IEntityDraggingInformationProvider 
             if (!EntityShipCollisionUtils.mayShipIntersectLocalAabb(ship, inShipBB)) {
                 continue;
             }
+            // Around a tiny ship the box is hundreds of blocks wide, and all but the ship's own are air
+            final AABBic hull = ship.getShipAABB();
+            if (hull == null) continue;
+            inShipBB.minX = Math.max(inShipBB.minX, hull.minX());
+            inShipBB.minY = Math.max(inShipBB.minY, hull.minY());
+            inShipBB.minZ = Math.max(inShipBB.minZ, hull.minZ());
+            inShipBB.maxX = Math.min(inShipBB.maxX, hull.maxX());
+            inShipBB.maxY = Math.min(inShipBB.maxY, hull.maxY());
+            inShipBB.maxZ = Math.min(inShipBB.maxZ, hull.maxZ());
+            if (inShipBB.minX > inShipBB.maxX || inShipBB.minY > inShipBB.maxY || inShipBB.minZ > inShipBB.maxZ) continue;
             originalCheckInside(inShipBB);
         }
     }
