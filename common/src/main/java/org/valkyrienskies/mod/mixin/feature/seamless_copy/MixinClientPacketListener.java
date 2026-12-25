@@ -10,6 +10,7 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.core.SectionPos;
 import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
+import net.minecraft.network.protocol.game.ClientboundForgetLevelChunkPacket;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
 import net.minecraft.network.protocol.game.ClientboundRespawnPacket;
 import net.minecraft.network.protocol.game.ClientboundSectionBlocksUpdatePacket;
@@ -489,6 +490,18 @@ public class MixinClientPacketListener implements SeamlessCopyClientPacketListen
             duck.vs$relightShipChunk(cx, cz, true);
             vs$lastSweepRelightMs.put(key, System.currentTimeMillis());
         }
+    }
+
+    @Inject(
+        at = @At(
+            value = "INVOKE",
+            target = "Lnet/minecraft/network/protocol/PacketUtils;ensureRunningOnSameThread(Lnet/minecraft/network/protocol/Packet;Lnet/minecraft/network/PacketListener;Lnet/minecraft/util/thread/BlockableEventLoop;)V",
+            shift = Shift.AFTER
+        ),
+        method = "handleForgetLevelChunk"
+    )
+    private void vs$beforeDropChunk(final ClientboundForgetLevelChunkPacket packet, final CallbackInfo ci) {
+        if (level != null) chunks.onDropChunk(level, packet.getX(), packet.getZ());
     }
 
     /** The old blocks of a huge ship go section by section, as one by one they take more than a second. */

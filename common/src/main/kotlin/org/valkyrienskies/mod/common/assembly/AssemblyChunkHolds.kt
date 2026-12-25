@@ -69,6 +69,12 @@ internal class AssemblyChunkHolds {
         }
     }
 
+    /** Holds this chunk no longer, whatever it was held for. */
+    fun forget(key: Long) {
+        stops.remove(key)
+        existingShipChunks.remove(key)
+    }
+
     private fun releaseChunks(chunks: List<ChunkPos>, release: (ChunkPos) -> Unit) {
         for (pos in chunks) {
             val key = pos.toLong()

@@ -147,4 +147,15 @@ class AssemblyChunkHoldsTest {
         assertEquals(listOf(world, oldShip, first, second), released)
         assertEquals(0, holds.size)
     }
+
+    @Test
+    fun aForgottenChunkIsNoLongerHeldNorReleasedLater() {
+        move(world, first)
+        assertTrue(world.toLong() in holds)
+        released.clear()
+        holds.forget(world.toLong())
+        assertFalse(world.toLong() in holds)
+        holds.releaseReady(11, { Destination.READY }, released::add)
+        assertFalse(world in released)
+    }
 }

@@ -260,6 +260,18 @@ class SeamlessChunksManager(private val listener: ClientPacketListener) {
         }
     }
 
+    /**
+     * Called before the client drops a chunk of the world. If its old blocks are still held for a ship that is not drawn yet, they
+     * have to go now: the light they gave the chunks around could not be taken back without them.
+     */
+    fun onDropChunk(level: ClientLevel, chunkX: Int, chunkZ: Int) {
+        val pos = ChunkPos(chunkX, chunkZ)
+        if (!queuedUpdates.containsKey(pos) || level.isChunkInShipyard(chunkX, chunkZ)) return
+        val inBulk = queuedBlockUpdateCount() >= BuriedBlocks.bulkFrom
+        stalledChunks.forget(pos.toLong())
+        releaseChunk(level, pos, inBulk)
+    }
+
     private fun queuedBlockUpdateCount(): Int = queuedUpdates.values.sumOf { packets ->
         packets.sumOf { (it as? ClientboundSectionBlocksUpdatePacketAccessor)?.positions?.size ?: 0 }
     }
