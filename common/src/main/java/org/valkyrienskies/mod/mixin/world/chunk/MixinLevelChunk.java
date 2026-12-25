@@ -1,7 +1,6 @@
 package org.valkyrienskies.mod.mixin.world.chunk;
 
 import org.valkyrienskies.mod.common.fluid.FractionalFluidSources;
-import org.valkyrienskies.mod.common.fluid.RetainedFluidBlockInteractions;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
@@ -36,12 +35,10 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import org.valkyrienskies.core.api.ships.Ship;
-import org.valkyrienskies.mod.common.BlockStateInfo;
 import org.valkyrienskies.mod.common.VS2ChunkAllocator;
 import org.valkyrienskies.mod.common.VSGameUtilsKt;
-import org.valkyrienskies.mod.common.distant.DistantShipServer;
-import org.valkyrienskies.mod.common.fluid.VanillaFluidFlowWindProvider;
 import org.valkyrienskies.mod.common.util.ShipChunkTransfer;
+import org.valkyrienskies.mod.common.util.BlockChangeHooks;
 import org.valkyrienskies.mod.common.util.VSLevelChunk;
 
 @Mixin(LevelChunk.class)
@@ -110,12 +107,7 @@ public abstract class MixinLevelChunk extends ChunkAccess implements VSLevelChun
         // This function is getting invoked by non-game threads for some reason. So use executeOrSchedule() to schedule
         // onSetBlock() to be run on the next tick when this function is invoked by a non-game thread.
         // See https://github.com/ValkyrienSkies/Valkyrien-Skies-2/issues/913 for more info.
-        VSGameUtilsKt.executeOrSchedule(level, () -> {
-            BlockStateInfo.INSTANCE.onSetBlock(level, pos, prevState, state);
-            VanillaFluidFlowWindProvider.INSTANCE.markDirty(level, pos, prevState, state);
-            RetainedFluidBlockInteractions.onBlockChanged(level, pos, prevState, state);
-            DistantShipServer.onBlockChanged(level, pos);
-        });
+        VSGameUtilsKt.executeOrSchedule(level, () -> BlockChangeHooks.onBlockChanged(level, pos, prevState, state));
         // VS benchmark patch (air pockets removed): per-block fluid snapshot updates are no longer needed.
     }
 

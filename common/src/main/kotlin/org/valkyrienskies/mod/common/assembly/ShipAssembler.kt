@@ -1,5 +1,8 @@
 package org.valkyrienskies.mod.common.assembly
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap
+import it.unimi.dsi.fastutil.longs.LongArrayList
+import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.core.SectionPos
@@ -67,6 +70,7 @@ import org.valkyrienskies.mod.common.vsCore
 import org.valkyrienskies.mod.common.world.VSTicketType
 import org.valkyrienskies.mod.common.yRange
 import org.valkyrienskies.mod.mixin.accessors.server.level.ServerChunkCacheAccessor
+import org.valkyrienskies.mod.mixinducks.world.level.lighting.BlockLightChecks
 import org.valkyrienskies.mod.util.StructureTemplateFillFromVoxelSet
 import org.valkyrienskies.mod.util.logger
 import org.valkyrienskies.mod.util.updateBlock
@@ -118,15 +122,22 @@ object ShipAssembler {
     internal fun chunksForMove(
         blocks: Set<BlockPos>, sourceCorner: BlockPos, destinationCorner: BlockPos
     ): Pair<Set<ChunkPos>, Set<ChunkPos>> {
-        val sourceChunks = linkedSetOf<ChunkPos>()
-        val destinationChunks = linkedSetOf<ChunkPos>()
+        val sourceChunks = LongLinkedOpenHashSet()
+        val destinationChunks = LongLinkedOpenHashSet()
         val dx = destinationCorner.x - sourceCorner.x
         val dz = destinationCorner.z - sourceCorner.z
         for (pos in blocks) {
-            sourceChunks.add(ChunkPos(pos))
-            destinationChunks.add(ChunkPos((pos.x + dx) shr 4, (pos.z + dz) shr 4))
+            sourceChunks.add(ChunkPos.asLong(pos))
+            destinationChunks.add(ChunkPos.asLong((pos.x + dx) shr 4, (pos.z + dz) shr 4))
         }
-        return sourceChunks to destinationChunks
+        return chunkPositions(sourceChunks) to chunkPositions(destinationChunks)
+    }
+
+    private fun chunkPositions(chunks: LongLinkedOpenHashSet): Set<ChunkPos> {
+        val positions = LinkedHashSet<ChunkPos>()
+        val iterator = chunks.iterator()
+        while (iterator.hasNext()) positions.add(ChunkPos(iterator.nextLong()))
+        return positions
     }
 
     // Placement updates each edge block's outside neighbours, which lie in the next chunk when the edge is on a border
@@ -134,18 +145,18 @@ object ShipAssembler {
     private fun edgeNeighbourChunks(
         blocks: Set<BlockPos>, sourceCorner: BlockPos, destinationCorner: BlockPos
     ): Set<ChunkPos> {
-        val chunks = linkedSetOf<ChunkPos>()
+        val chunks = LongLinkedOpenHashSet()
         val dx = destinationCorner.x - sourceCorner.x
         val dz = destinationCorner.z - sourceCorner.z
         for (pos in blocks) {
             val x = pos.x + dx
             val z = pos.z + dz
-            if (x and 15 == 0) chunks.add(ChunkPos((x - 1) shr 4, z shr 4))
-            if (x and 15 == 15) chunks.add(ChunkPos((x + 1) shr 4, z shr 4))
-            if (z and 15 == 0) chunks.add(ChunkPos(x shr 4, (z - 1) shr 4))
-            if (z and 15 == 15) chunks.add(ChunkPos(x shr 4, (z + 1) shr 4))
+            if (x and 15 == 0) chunks.add(ChunkPos.asLong((x - 1) shr 4, z shr 4))
+            if (x and 15 == 15) chunks.add(ChunkPos.asLong((x + 1) shr 4, z shr 4))
+            if (z and 15 == 0) chunks.add(ChunkPos.asLong(x shr 4, (z - 1) shr 4))
+            if (z and 15 == 15) chunks.add(ChunkPos.asLong(x shr 4, (z + 1) shr 4))
         }
-        return chunks
+        return chunkPositions(chunks)
     }
 
     // The new ship gets one split check after placement instead of a request per placed block
@@ -161,7 +172,7 @@ object ShipAssembler {
 
     // Only faces whose neighbour changed in the move are updated
     private fun updateShapeAtNewNeighbours(
-        level: ServerLevel, sources: Set<BlockPos>, changedSources: Set<BlockPos>,
+        level: ServerLevel, sources: BlockPosSet, changedSources: BlockPosSet,
         source: BlockPos, dest: BlockPos, state: BlockState
     ): BlockState {
         var shaped = state
@@ -174,20 +185,35 @@ object ShipAssembler {
         return shaped
     }
 
-    private fun settleMovedBlocks(level: ServerLevel, sources: Set<BlockPos>, offset: BlockPos, drop: Boolean) {
-        val toCheck = ArrayDeque(sources)
-        val changedSources = HashSet<BlockPos>()
+    /**
+     * [inert]: those of [sources] that do nothing when notified, see [BuriedBlocks.inert].
+     * [ordered]: the order to go through the sources in, which decides which water flows first, for example. May have others.
+     */
+    private fun settleMovedBlocks(
+        level: ServerLevel, ordered: Iterable<BlockPos>, sources: BlockPosSet, inert: BlockPosSet, offset: BlockPos,
+        drop: Boolean
+    ) {
+        val firstChecks = ordered.iterator()
+        val toCheck = ArrayDeque<BlockPos>()
+        val changedSources = BlockPosSet()
         // Chained updates stop at the server's limit as vanilla's do
         val maxRechecks = level.server.maxChainedNeighborUpdates
         var rechecks = 0
-        while (toCheck.isNotEmpty()) {
-            val source = toCheck.removeFirst()
+        while (true) {
+            val source: BlockPos
+            if (firstChecks.hasNext()) {
+                source = firstChecks.next()
+                // Its neighbours are the ones it had before
+                if (source !in sources || sources.surrounds(source) && !changedSources.touches(source)) continue
+            } else {
+                source = toCheck.removeFirstOrNull() ?: break
+            }
             val dest = source.offset(offset)
             val state = level.getBlockState(dest)
             if (state.isAir) continue
             val shaped = updateShapeAtNewNeighbours(level, sources, changedSources, source, dest, state)
             if (shaped === state) continue
-            changedSources.add(source)
+            changedSources.add(source.x, source.y, source.z)
             if (shaped.isAir) {
                 if (drop) {
                     Block.dropResources(state, level, source, level.getBlockEntity(dest))
@@ -212,7 +238,9 @@ object ShipAssembler {
                 rechecks++
             }
         }
-        for (source in sources) {
+        for (source in ordered) {
+            // It touches no unmoved block, and no moved one that would do anything
+            if (source !in sources || inert.surrounds(source)) continue
             val dest = source.offset(offset)
             val state = level.getBlockState(dest)
             // Updates the shape of each unmoved block touching a moved block, breaking it with drops if unsupported.
@@ -247,7 +275,7 @@ object ShipAssembler {
     }
 
     private fun copyScheduledTicks(level: ServerLevel, blocks: Set<BlockPos>, offset: BlockPos) {
-        for (chunkPos in blocks.mapTo(HashSet()) { ChunkPos(it) }) {
+        for (chunkPos in chunksForMove(blocks, BlockPos.ZERO, BlockPos.ZERO).first.mapTo(HashSet()) { it }) {
             val chunk = level.getChunk(chunkPos.x, chunkPos.z)
             (chunk.blockTicks as? LevelChunkTicks<Block>)?.let {
                 copyTicks(level, it, level.blockTicks, blocks, offset)
@@ -465,9 +493,11 @@ object ShipAssembler {
         removeOriginal: Boolean,
         useVSBlacklist: Boolean)
     : MoveContext {
-        val blocks = blocks.filter {
-            level.getBlockState(it).let { state -> !state.isAir && (!useVSBlacklist || !state.inAssemblyBlacklist()) }
-        }.toSet()
+        val ordered = blocks
+        val reader = ChunkwiseReader(level)
+        val blocks = BlockPosSet(blocks).filtered {
+            reader.getBlockState(it).let { state -> !state.isAir && (!useVSBlacklist || !state.inAssemblyBlacklist()) }
+        }
         if (blocks.isEmpty()) return failedMove
 
         val fromId = fromShip?.id ?: -1L
@@ -493,10 +523,14 @@ object ShipAssembler {
                 // ========== Copy Blocks
                 VSAssemblyEvents.beforeCopy.emit(VSAssemblyEvents.BeforeCopy(level, oldMin, oldMax, fromCenter, fromShip, blocks, eventData))
 
+                val buried = BuriedBlocks(level, blocks)
+                // In the caller's order, which decides what is updated first
+                val exposed = ordered.filter { it in blocks && it !in buried.blocks }
+
                 val template = StructureTemplate()
                 template as StructureTemplateFillFromVoxelSet
                 template.`vs$fillFromVoxelSet`(
-                    level, blocks,
+                    level, exposed,
                     fromShip, fromShip?.let { listOf(it) } ?: emptyList(),
                     SingleItemMap(fromId, fromCenter, Vector3d()),
                     minStructurePos, maxStructurePos,
@@ -519,7 +553,7 @@ object ShipAssembler {
                 val playerVehicles = if (removeOriginal) discardCapturedEntities(template) else emptyMap()
                 if (removeOriginal) {
                     // All emptied first, so a block broken by a neighbour's removal spills nothing
-                    for (pos in blocks) {
+                    for (pos in exposed) {
                         level.getBlockEntity(pos)?.let {
                             if (it is Clearable) {
                                 Clearable.tryClear(it)
@@ -531,14 +565,15 @@ object ShipAssembler {
                         }
                     }
                     AssemblyDropBlocker.withoutDropsAt(level, blocks) {
-                        for (pos in blocks) {
+                        for (pos in exposed) {
                             val state = level.getBlockState(pos)
                             level.setBlock(pos, Blocks.BARRIER.defaultBlockState(), Block.UPDATE_CLIENTS or Block.UPDATE_KNOWN_SHAPE)
                             // The flag also skips redstone wire's diagonal updates
                             state.updateIndirectNeighbourShapes(level, pos, Block.UPDATE_CLIENTS, 511)
                         }
                     }
-                    for (pos in blocks) {
+                    buried.remove(level, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS or Block.UPDATE_KNOWN_SHAPE)
+                    for (pos in exposed) {
                         level.removeBlock(pos, false)
                     }
                 }
@@ -569,10 +604,12 @@ object ShipAssembler {
                 copyScheduledTicks(level, blocks, blockOffset)
                 placeWithOneSplitRequest(level, toShip) {
                     val placeFlags = Block.UPDATE_CLIENTS or Block.UPDATE_KNOWN_SHAPE
+                    // First, as the template places full blocks before those that need support
+                    buried.place(level, blockOffset, placeFlags)
                     if (template.placeInWorld(level, cornerOfShip, cornerOfShip, structureSettings, level.random, placeFlags)) {
                         fluidTransfer?.complete()
                     }
-                    settleMovedBlocks(level, blocks, blockOffset, removeOriginal)
+                    settleMovedBlocks(level, ordered, blocks, buried.inert, blockOffset, removeOriginal)
                     anyBlockLeft = blocks.any { !level.getBlockState(it.offset(blockOffset)).isAir }
                 }
                 remountPlayers(template, playerVehicles)
@@ -845,7 +882,11 @@ object ShipAssembler {
                 continue
             }
 
-            val filteredBlocks = filteredBlocksWithState.map { it.first }.toSet()
+            val orderedBlocks = filteredBlocksWithState.map { it.first }
+            val filteredBlocks = BlockPosSet(orderedBlocks)
+            val inertBlocks = BlockPosSet(
+                filteredBlocksWithState.filter { BuriedBlocks.isInert(it.second) }.map { it.first }
+            )
 
             val fromId = pending.fromShip?.id ?: -1L
             val eventData = mutableMapOf<String, CompoundTag>()
@@ -900,7 +941,7 @@ object ShipAssembler {
 
                         updateBlock(level, srcPos, destPos, state)
                     }
-                    settleMovedBlocks(level, filteredBlocks, blockOffset, true)
+                    settleMovedBlocks(level, orderedBlocks, filteredBlocks, inertBlocks, blockOffset, true)
 
                     initSkyLightForShip(level, destPositions)
                     StructureMetadataRelocator.relocateStructureMetadata(level, filteredBlocks, pending.minB, pending.maxB, cornerOfShip)
@@ -909,7 +950,7 @@ object ShipAssembler {
                     val template = StructureTemplate()
                     template as StructureTemplateFillFromVoxelSet
                     template.`vs$fillFromVoxelSet`(
-                        level, filteredBlocks,
+                        level, orderedBlocks,
                         pending.fromShip,pending.fromShip?.let { listOf(it) } ?: emptyList(),
                         SingleItemMap(fromId, fromCenter, Vector3d()),
                         pending.minB, pending.maxB,
@@ -917,14 +958,14 @@ object ShipAssembler {
                     )
                     val playerVehicles = discardCapturedEntities(template)
 
-                    for (pos in filteredBlocks) {
+                    for (pos in orderedBlocks) {
                         level.getBlockEntity(pos)?.let {
                             if (it is Clearable) Clearable.tryClear(it) else MovedBlockEntityTags.clearBeforeRemoval(it)
                             level.removeBlockEntity(pos)
                         }
                         level.setBlock(pos, Blocks.AIR.defaultBlockState(), removeFlags)
                     }
-                    for (pos in filteredBlocks) {
+                    for (pos in orderedBlocks) {
                         level.chunkSource.lightEngine.checkBlock(pos)
                     }
 
@@ -946,7 +987,7 @@ object ShipAssembler {
                         template.placeInWorld(
                             level, cornerOfShip, cornerOfShip, structureSettings, level.random, placeFlags
                         )
-                        settleMovedBlocks(level, filteredBlocks, blockOffset, true)
+                        settleMovedBlocks(level, orderedBlocks, filteredBlocks, inertBlocks, blockOffset, true)
                     }
                     remountPlayers(template, playerVehicles)
 
@@ -1116,17 +1157,16 @@ object ShipAssembler {
         // Tell the light engine about each section that now has blocks.
         // During chunk generation (initializeLight), these sections were all air,
         // so the light engine doesn't know they contain blocks yet.
-        val sectionPositions = destPositions.map {
-            SectionPos.of(it)
-        }.distinct()
-        for (sp in sectionPositions) {
-            lightEngine.updateSectionStatus(sp, false)
+        val sections = LongLinkedOpenHashSet()
+        for (pos in destPositions) sections.add(SectionPos.asLong(pos))
+        for (section in sections) {
+            lightEngine.updateSectionStatus(SectionPos.of(section), false)
         }
 
         // Propagate sky light sources so the engine knows where sky light starts.
         // Include neighbor chunks — light changes at chunk boundaries need neighbors
         // to recompute to avoid one-side-dark rendering artifacts.
-        val shipChunks = destPositions.map { ChunkPos(it) }.distinct()
+        val shipChunks = sections.map { SectionPos.of(it).chunk() }.distinct()
         val chunksToLight = shipChunks.flatMap { cp ->
             (-1..1).flatMap { dx ->
                 (-1..1).map { dz -> ChunkPos(cp.x + dx, cp.z + dz) }
@@ -1138,8 +1178,15 @@ object ShipAssembler {
 
         // Queue a checkBlock for every block position so the light engine
         // recomputes sky + block light around them
+        val checks = Long2ObjectLinkedOpenHashMap<LongArrayList>()
         for (pos in destPositions) {
-            lightEngine.checkBlock(pos)
+            val chunk = ChunkPos.asLong(pos)
+            (checks.get(chunk) ?: LongArrayList().also { checks.put(chunk, it) }).add(pos.asLong())
+        }
+        for ((chunk, positions) in checks.long2ObjectEntrySet().map { it.longKey to it.value }) {
+            (lightEngine as BlockLightChecks).`vs$checkBlocks`(
+                ChunkPos.getX(chunk), ChunkPos.getZ(chunk), positions.toLongArray()
+            )
         }
     }
 }

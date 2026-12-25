@@ -13,6 +13,7 @@ import org.joml.primitives.AABBi
 import org.valkyrienskies.core.util.datastructures.DenseBlockPosSet
 import org.valkyrienskies.mod.api.toJOMLd
 import org.valkyrienskies.mod.api.toMinecraft
+import org.valkyrienskies.mod.common.assembly.BlockBox
 import org.valkyrienskies.mod.common.assembly.ShipAssembler
 import org.valkyrienskies.mod.common.assembly.createNewShipWithBlocks
 import org.valkyrienskies.mod.common.dimensionId
@@ -61,7 +62,7 @@ class AreaAssemblerItem(
                             createNewShipWithBlocks(BlockPos.containing(center.toMinecraft()), denseSet, level)
                         }
                         else {
-                            val blocks = BlockPos.betweenClosed(lowerCorner, upperCorner).map{ it.mutable() }.toSet()
+                            val blocks = BlockBox(lowerCorner, upperCorner)
                             if (blocks.none { ShipAssembler.isValidShipBlock(level.getBlockState(it)) }) {
                                 ctx.player?.sendSystemMessage(Component.translatable("item.valkyrienskies.area_assembler.no_valid_blocks"))
                                 null
