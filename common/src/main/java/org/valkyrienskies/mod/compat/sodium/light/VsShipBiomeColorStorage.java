@@ -20,12 +20,14 @@ import org.lwjgl.system.MemoryUtil;
 
 import com.mojang.blaze3d.platform.GlStateManager;
 
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.BiomeColors;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.ColorResolver;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelAccessor;
+import net.minecraft.world.level.biome.Biome;
 
 /**
  * Per-section world-space biome color cache for ship rendering. For each tracked
@@ -319,45 +321,74 @@ public class VsShipBiomeColorStorage {
         int yMid = SectionPos.sectionToBlockCoord(SectionPos.y(sectionPos)) + 8;
         int zMin = SectionPos.sectionToBlockCoord(SectionPos.z(sectionPos));
 
+        if (!(level instanceof Level)) {
+            // Can't query biome tints without a Level. Fill with white so
+            // multiplicative tinting in the shader is a no-op.
+            for (int i = 0; i < SECTION_SIZE_INTS; i++) {
+                MemoryUtil.memPutInt(ptr + (long) i * 4, 0xFFFFFFFF);
+            }
+            changed.set(idx);
+            return;
+        }
+
+        // What Level.getBlockTint gives for each cell: the mean colour of the biomes up to the blend radius away. Asked
+        // cell by cell it looks up every biome 25 times over for each resolver, which took seconds for a huge ship.
+        int radius = Minecraft.getInstance().options.biomeBlendRadius().get();
+        int side = 16 + 2 * radius;
+        if (biomes.length != side * side) {
+            biomes = new Biome[side * side];
+        }
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        for (int z = 0; z < side; z++) {
+            for (int x = 0; x < side; x++) {
+                biomes[z * side + x] = level.getBiome(pos.set(xMin - radius + x, yMid, zMin - radius + z)).value();
+            }
+        }
 
         // Three resolvers in a fixed slot order so the shader & mesher agree.
-        sampleResolver(level, BiomeColors.GRASS_COLOR_RESOLVER,
-                ptr + (long) RESOLVER_GRASS * CELLS_PER_RESOLVER_BYTES,
-                xMin, yMid, zMin, pos);
-        sampleResolver(level, BiomeColors.FOLIAGE_COLOR_RESOLVER,
-                ptr + (long) RESOLVER_FOLIAGE * CELLS_PER_RESOLVER_BYTES,
-                xMin, yMid, zMin, pos);
-        sampleResolver(level, BiomeColors.WATER_COLOR_RESOLVER,
-                ptr + (long) RESOLVER_WATER * CELLS_PER_RESOLVER_BYTES,
-                xMin, yMid, zMin, pos);
+        blendResolver(BiomeColors.GRASS_COLOR_RESOLVER, ptr + (long) RESOLVER_GRASS * CELLS_PER_RESOLVER_BYTES,
+                xMin, zMin, radius);
+        blendResolver(BiomeColors.FOLIAGE_COLOR_RESOLVER, ptr + (long) RESOLVER_FOLIAGE * CELLS_PER_RESOLVER_BYTES,
+                xMin, zMin, radius);
+        blendResolver(BiomeColors.WATER_COLOR_RESOLVER, ptr + (long) RESOLVER_WATER * CELLS_PER_RESOLVER_BYTES,
+                xMin, zMin, radius);
 
         changed.set(idx);
     }
 
-    private static void sampleResolver(LevelAccessor level, ColorResolver resolver,
-                                       long basePtr, int xMin, int y, int zMin,
-                                       BlockPos.MutableBlockPos pos) {
-        if (!(level instanceof Level worldLevel)) {
-            // Can't query biome tints without a Level. Fill with white so
-            // multiplicative tinting in the shader is a no-op.
-            for (int i = 0; i < CELLS_PER_SECTION; i++) {
-                MemoryUtil.memPutInt(basePtr + (long) i * 4, 0xFFFFFFFF);
-            }
-            return;
+    private Biome[] biomes = new Biome[0];
+    // Sums of the colours of all cells before a row and column, by channel
+    private int[] sums = new int[0];
+
+    private void blendResolver(ColorResolver resolver, long basePtr, int xMin, int zMin, int radius) {
+        int side = 16 + 2 * radius;
+        int stride = side + 1;
+        if (sums.length != stride * stride * 3) {
+            sums = new int[stride * stride * 3];
         }
+        for (int z = 0; z < side; z++) {
+            for (int x = 0; x < side; x++) {
+                int rgb = resolver.getColor(biomes[z * side + x], xMin - radius + x, zMin - radius + z);
+                int at = ((z + 1) * stride + x + 1) * 3;
+                for (int channel = 0; channel < 3; channel++) {
+                    sums[at + channel] = ((rgb >> (16 - 8 * channel)) & 0xFF) + sums[at + channel - 3]
+                        + sums[at + channel - 3 * stride] - sums[at + channel - 3 * stride - 3];
+                }
+            }
+        }
+        int width = 2 * radius + 1;
         for (int z = 0; z < 16; z++) {
             for (int x = 0; x < 16; x++) {
-                pos.set(xMin + x, y, zMin + z);
-                int argb = worldLevel.getBlockTint(pos, resolver);
-                // getBlockTint returns 0xRRGGBB (alpha bits 0). Pack as
-                // little-endian RGBA = bytes [R, G, B, 0xFF] so the shader
-                // sees R in the low byte of the R32UI texel. That matches
-                // GLSL unpackUnorm4x8 byte order.
-                int r = (argb >> 16) & 0xFF;
-                int g = (argb >>  8) & 0xFF;
-                int b =  argb        & 0xFF;
-                int packed = r | (g << 8) | (b << 16) | (0xFF << 24);
+                // Little-endian RGBA, that is bytes [R, G, B, 0xFF], so the shader sees R in the low byte of the
+                // R32UI texel. That matches GLSL unpackUnorm4x8 byte order.
+                int packed = 0xFF << 24;
+                int near = (z * stride + x) * 3;
+                int far = ((z + width) * stride + x) * 3;
+                for (int channel = 0; channel < 3; channel++) {
+                    int sum = sums[far + width * 3 + channel] - sums[far + channel]
+                        - sums[near + width * 3 + channel] + sums[near + channel];
+                    packed |= (sum / (width * width) & 0xFF) << (8 * channel);
+                }
                 MemoryUtil.memPutInt(basePtr + (long) (z * 16 + x) * 4, packed);
             }
         }
