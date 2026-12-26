@@ -58,16 +58,19 @@ class BuriedBlocks internal constructor(level: ServerLevel, sources: BlockPosSet
             putAll { pos, state -> level.setBlock(pos.immutable(), state, flags) }
             return
         }
-        val writer = BulkBlockWriter(level)
-        putAll { pos, state -> if (!writer.set(pos, state)) level.setBlock(pos.immutable(), state, flags) }
-        writer.finish()
+        val light = BulkLight(level)
+        try {
+            putAll { pos, state ->
+                light.include(pos)
+                level.setBlock(pos.immutable(), state, flags)
+            }
+        } finally {
+            light.finish()
+        }
     }
 
     companion object {
-        /**
-         * With this many of them, [BulkBlockWriter] moves them. Below it, all of LevelChunk.setBlockState is worth its time, as other
-         * mods may listen there. Tests change it.
-         */
+        /** With this many of them, their light is worked out at once, see [BulkLight]. Tests change it. */
         @JvmField
         var bulkFrom = 1 shl 15
 

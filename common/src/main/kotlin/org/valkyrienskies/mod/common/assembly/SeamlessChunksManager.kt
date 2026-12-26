@@ -240,7 +240,7 @@ class SeamlessChunksManager(private val listener: ClientPacketListener) {
 
     private fun releaseDrawnHolds(level: ClientLevel?) {
         if (!stalledChunks.awaitingReplacement) return
-        // All of them have to go in this frame. Below that many, other mods may see each go, as on the server.
+        // All of them have to go in this frame
         val inBulk = lazy(LazyThreadSafetyMode.NONE) { queuedBlockUpdateCount() >= BuriedBlocks.bulkFrom }
         stalledChunks.releaseReady(System.nanoTime(), { destinationState(level, it) }, { releaseChunk(level, it, inBulk.value) }) {
             level != null && hasRetiringGeometry(level, it)

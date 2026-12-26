@@ -1,6 +1,10 @@
 package org.valkyrienskies.mod.mixin.world.chunk;
 
 import org.valkyrienskies.mod.common.fluid.FractionalFluidSources;
+import org.valkyrienskies.mod.common.fluid.RetainedFluidBlockInteractions;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
@@ -9,6 +13,7 @@ import net.minecraft.core.Registry;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.server.level.FullChunkStatus;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Block;
@@ -22,6 +27,8 @@ import net.minecraft.world.level.chunk.ProtoChunk;
 import net.minecraft.world.level.chunk.UpgradeData;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.blending.BlendingData;
+import net.minecraft.world.level.lighting.ChunkSkyLightSources;
+import net.minecraft.world.level.lighting.LevelLightEngine;
 import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.ticks.LevelChunkTicks;
 import org.jetbrains.annotations.NotNull;
@@ -35,14 +42,17 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import org.valkyrienskies.core.api.ships.Ship;
+import org.valkyrienskies.mod.common.BlockStateInfo;
 import org.valkyrienskies.mod.common.VS2ChunkAllocator;
 import org.valkyrienskies.mod.common.VSGameUtilsKt;
+import org.valkyrienskies.mod.common.distant.DistantShipServer;
+import org.valkyrienskies.mod.common.fluid.VanillaFluidFlowWindProvider;
 import org.valkyrienskies.mod.common.util.ShipChunkTransfer;
-import org.valkyrienskies.mod.common.util.BlockChangeHooks;
 import org.valkyrienskies.mod.common.util.VSLevelChunk;
+import org.valkyrienskies.mod.mixinducks.world.chunk.DeferredLightChunk;
 
 @Mixin(LevelChunk.class)
-public abstract class MixinLevelChunk extends ChunkAccess implements VSLevelChunk {
+public abstract class MixinLevelChunk extends ChunkAccess implements VSLevelChunk, DeferredLightChunk {
     @Unique
     private static final Set<Heightmap.Types> ALL_HEIGHT_MAP_TYPES = new HashSet<>(Arrays.asList((Heightmap.Types.values())));
 
@@ -107,8 +117,65 @@ public abstract class MixinLevelChunk extends ChunkAccess implements VSLevelChun
         // This function is getting invoked by non-game threads for some reason. So use executeOrSchedule() to schedule
         // onSetBlock() to be run on the next tick when this function is invoked by a non-game thread.
         // See https://github.com/ValkyrienSkies/Valkyrien-Skies-2/issues/913 for more info.
-        VSGameUtilsKt.executeOrSchedule(level, () -> BlockChangeHooks.onBlockChanged(level, pos, prevState, state));
+        VSGameUtilsKt.executeOrSchedule(level, () -> {
+            BlockStateInfo.INSTANCE.onSetBlock(level, pos, prevState, state);
+            VanillaFluidFlowWindProvider.INSTANCE.markDirty(level, pos, prevState, state);
+            RetainedFluidBlockInteractions.onBlockChanged(level, pos, prevState, state);
+            DistantShipServer.onBlockChanged(level, pos);
+        });
         // VS benchmark patch (air pockets removed): per-block fluid snapshot updates are no longer needed.
+    }
+
+    @Unique
+    private LongArrayList vs$deferredLightChecks;
+
+    @Override
+    public void vs$setDeferredLightChecks(final LongArrayList checks) {
+        vs$deferredLightChecks = checks;
+    }
+
+    @Override
+    public LongArrayList vs$getDeferredLightChecks() {
+        return vs$deferredLightChecks;
+    }
+
+    @WrapOperation(
+        method = "setBlockState",
+        at = @At(
+            value = "INVOKE",
+            target = "Lnet/minecraft/world/level/lighting/LevelLightEngine;updateSectionStatus(Lnet/minecraft/core/BlockPos;Z)V"
+        )
+    )
+    private void vs$deferSectionStatus(final LevelLightEngine light, final BlockPos pos, final boolean empty,
+        final Operation<Void> original) {
+        if (vs$deferredLightChecks == null) original.call(light, pos, empty);
+    }
+
+    @WrapOperation(
+        method = "setBlockState",
+        at = @At(
+            value = "INVOKE",
+            target = "Lnet/minecraft/world/level/lighting/ChunkSkyLightSources;update(Lnet/minecraft/world/level/BlockGetter;III)Z"
+        )
+    )
+    private boolean vs$deferSkyLightSources(final ChunkSkyLightSources sources, final BlockGetter chunk, final int x,
+        final int y, final int z, final Operation<Boolean> original) {
+        return vs$deferredLightChecks == null && original.call(sources, chunk, x, y, z);
+    }
+
+    @WrapOperation(
+        method = "setBlockState",
+        at = @At(
+            value = "INVOKE",
+            target = "Lnet/minecraft/world/level/lighting/LevelLightEngine;checkBlock(Lnet/minecraft/core/BlockPos;)V"
+        )
+    )
+    private void vs$deferLightCheck(final LevelLightEngine light, final BlockPos pos, final Operation<Void> original) {
+        if (vs$deferredLightChecks == null) {
+            original.call(light, pos);
+        } else {
+            vs$deferredLightChecks.add(pos.asLong());
+        }
     }
 
     @Shadow
