@@ -11,4 +11,7 @@ public interface ClientboundSectionBlocksUpdatePacketAccessor {
     @Accessor
     SectionPos getSectionPos();
 
+    @Accessor
+    short[] getPositions();
+
 }

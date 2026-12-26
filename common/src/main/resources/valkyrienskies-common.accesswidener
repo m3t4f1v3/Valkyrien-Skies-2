@@ -46,3 +46,6 @@ accessible class net/minecraft/server/level/ServerLevel$EntityCallbacks
 
 # For queueing the light checks of many blocks as one task
 accessible class net/minecraft/server/level/ThreadedLevelLightEngine$TaskType
+
+# For setting many blocks at once as the server's updates do
+accessible field net/minecraft/client/multiplayer/ClientLevel blockStatePredictionHandler Lnet/minecraft/client/multiplayer/prediction/BlockStatePredictionHandler;

@@ -9,6 +9,7 @@ import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket
 import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket
 import net.minecraft.network.protocol.game.ClientboundSectionBlocksUpdatePacket
 import net.minecraft.world.level.ChunkPos
+import org.valkyrienskies.mod.mixin.accessors.network.protocol.game.ClientboundSectionBlocksUpdatePacketAccessor
 import org.valkyrienskies.core.api.ships.ClientShip
 import org.valkyrienskies.core.api.ships.properties.ChunkClaim
 import org.valkyrienskies.core.util.pollUntilEmpty
@@ -239,9 +240,28 @@ class SeamlessChunksManager(private val listener: ClientPacketListener) {
 
     private fun releaseDrawnHolds(level: ClientLevel?) {
         if (!stalledChunks.awaitingReplacement) return
-        stalledChunks.releaseReady(System.nanoTime(), { destinationState(level, it) }, { releaseChunk(level, it) }) {
+        // All of them have to go in this frame. Below that many, other mods may see each go, as on the server.
+        val inBulk = lazy(LazyThreadSafetyMode.NONE) { queuedBlockUpdateCount() >= BuriedBlocks.bulkFrom }
+        stalledChunks.releaseReady(System.nanoTime(), { destinationState(level, it) }, { releaseChunk(level, it, inBulk.value) }) {
             level != null && hasRetiringGeometry(level, it)
         }
+    }
+
+    /** Whether blocks being released now are so many that [ClientBulkBlocks] has to set them. */
+    var releasingInBulk = false
+        private set
+
+    private fun releaseChunk(level: ClientLevel?, pos: ChunkPos, inBulk: Boolean) {
+        releasingInBulk = inBulk
+        try {
+            releaseChunk(level, pos)
+        } finally {
+            releasingInBulk = false
+        }
+    }
+
+    private fun queuedBlockUpdateCount(): Int = queuedUpdates.values.sumOf { packets ->
+        packets.sumOf { (it as? ClientboundSectionBlocksUpdatePacketAccessor)?.positions?.size ?: 0 }
     }
 
     private fun hasRetiringGeometry(level: ClientLevel, pos: ChunkPos): Boolean {

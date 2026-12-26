@@ -1,5 +1,11 @@
 package org.valkyrienskies.mod.mixin.feature.seamless_copy;
 
+import org.valkyrienskies.mod.common.assembly.ClientBulkBlocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.core.BlockPos;
+import java.util.function.BiConsumer;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.core.SectionPos;
@@ -482,6 +488,23 @@ public class MixinClientPacketListener implements SeamlessCopyClientPacketListen
             // newly-enclosed air cells get their sky decreased.
             duck.vs$relightShipChunk(cx, cz, true);
             vs$lastSweepRelightMs.put(key, System.currentTimeMillis());
+        }
+    }
+
+    /** The old blocks of a huge ship go section by section, as one by one they take more than a second. */
+    @WrapOperation(
+        at = @At(
+            value = "INVOKE",
+            target = "Lnet/minecraft/network/protocol/game/ClientboundSectionBlocksUpdatePacket;runUpdates(Ljava/util/function/BiConsumer;)V"
+        ),
+        method = "handleChunkBlocksUpdate"
+    )
+    private void vs$removeOldBlocksInBulk(final ClientboundSectionBlocksUpdatePacket packet,
+        final BiConsumer<BlockPos, BlockState> one, final Operation<Void> original) {
+        if (chunks.getReleasingInBulk()) {
+            ClientBulkBlocks.apply(level, packet, one);
+        } else {
+            original.call(packet, one);
         }
     }
 
